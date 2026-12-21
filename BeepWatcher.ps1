@@ -306,7 +306,7 @@ $script:SignalsPos = if (Test-Path $SignalsFile) { (Get-Item $SignalsFile).Lengt
 $script:HookWaits = @{}   # session_id -> @{ Since; Last; Count; Name }
 function Get-HookSignals {
   $out = @()
-  if (-not (Test-Path $SignalsFile)) { return $out }
+  if (-not (Test-Path $SignalsFile)) { $script:SignalsPos = 0; return $out }   # deleted: start over when it comes back
   $len = (Get-Item $SignalsFile).Length
   if ($len -lt $script:SignalsPos) { $script:SignalsPos = 0 }          # file was cleared
   if ($len -eq $script:SignalsPos) { return $out }
