@@ -1,0 +1,6 @@
+# Your own sound files stay local (see README)
+*.mp3
+*.wav
+# Runtime log
+watcher.log
+.playwright-cli/
