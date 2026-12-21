@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Claude Reply Tab Marker",
+  "version": "1.0.0",
+  "description": "Marks a claude.ai tab title with ⏳ while Claude is replying and ✅ when it's done, so Beep Watcher can beep even for background tabs.",
+  "content_scripts": [
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["marker.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

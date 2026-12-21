@@ -33,6 +33,54 @@ function Write-Log([string]$msg) {
   } catch {}
 }
 
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase @"
+using System;
+using System.Collections.Generic;
+using System.Windows.Automation;
+public static class TabStrip {
+  // Each Chrome window's tab strip, found once by walking Chrome's own UI (never web page contents).
+  static readonly Dictionary<int, AutomationElement> Strips = new Dictionary<int, AutomationElement>();
+  static readonly Condition IsTab = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+
+  public static List<string> Names(AutomationElement window) {
+    int hwnd = window.Current.NativeWindowHandle;
+    AutomationElement strip;
+    if (Strips.TryGetValue(hwnd, out strip)) {
+      try {
+        var cached = Read(strip);
+        if (cached.Count > 0) return cached;
+      } catch (ElementNotAvailableException) { }
+      Strips.Remove(hwnd);
+    }
+    var first = FindFirstTab(TreeWalker.ControlViewWalker, window, 0);
+    if (first == null) return new List<string>();
+    strip = TreeWalker.ControlViewWalker.GetParent(first);
+    for (var p = strip; p != null && p != window; p = TreeWalker.ControlViewWalker.GetParent(p)) {
+      if (p.Current.ControlType == ControlType.Tab) { strip = p; break; }
+    }
+    Strips[hwnd] = strip;
+    return Read(strip);
+  }
+  static List<string> Read(AutomationElement strip) {
+    var list = new List<string>();
+    foreach (AutomationElement e in strip.FindAll(TreeScope.Descendants, IsTab)) {
+      var n = e.Current.Name; if (!string.IsNullOrEmpty(n)) list.Add(n);
+    }
+    return list;
+  }
+  static AutomationElement FindFirstTab(TreeWalker w, AutomationElement e, int depth) {
+    if (depth > 30) return null;
+    for (var c = w.GetFirstChild(e); c != null; c = w.GetNextSibling(c)) {
+      var t = c.Current.ControlType;
+      if (t == ControlType.TabItem) return c;
+      if (t == ControlType.Document) continue;   // skip web page contents
+      var found = FindFirstTab(w, c, depth + 1);
+      if (found != null) return found;
+    }
+    return null;
+  }
+}
+"@
 # ---------- sound ----------
 $script:Player = New-Object System.Windows.Media.MediaPlayer
 $script:Player.Volume = 1.0
@@ -108,12 +156,13 @@ function Read-Sidebar {
   return @{ Titles = $titles; Running = $running }
 }
 
+# ---------- Claude desktop: sidebar "Running" labels ----------
 $script:Prev = $null
-function Invoke-Poll {
+function Get-DesktopFinished {
   $now = Read-Sidebar
   $prev = $script:Prev
   $script:Prev = $now
-  if ($null -eq $prev) { if ($now.Running.Count) { Write-Log ("Running at start: " + ($now.Running -join ' | ')) }; return }
+  if ($null -eq $prev) { if ($now.Running.Count) { Write-Log ("Running at start: " + ($now.Running -join ' | ')) }; return @() }
 
   foreach ($t in $now.Running) { if (-not $prev.Running.Contains($t)) { Write-Log "Started: $t" } }
 
@@ -136,7 +185,52 @@ function Invoke-Poll {
     }
     foreach ($t in $lost) { Write-Log "Out of view (no beep): $t" }
   }
+  return $finished
+}
 
+# ---------- Chrome: tab titles ----------
+# claude.ai tabs: the "Claude Reply Tab Marker" extension puts "✅ " in front of the title when a reply ends.
+# Claude in Chrome side panel: its tab group is named "⌛<name>" while it works, "<name>" when done.
+$script:PrevChrome = $null
+function Read-ChromeTabs {
+  $ids = @(Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object Id)
+  $names = New-Object System.Collections.Generic.List[string]
+  if (-not $ids) { return $names }
+  $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'Chrome_WidgetWin_1')
+  foreach ($w in $AE::RootElement.FindAll($TS::Children, $cond)) {
+    if ($ids -notcontains $w.Current.ProcessId) { continue }
+    try { foreach ($n in [TabStrip]::Names($w)) { $names.Add($n) } } catch { }
+  }
+  return $names
+}
+function Get-ChromeFinished {
+  $done = 0; $busy = 0
+  $busyGroups = New-Object 'System.Collections.Generic.HashSet[string]'
+  $idleGroups = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($n in Read-ChromeTabs) {
+    if ($n.StartsWith([string][char]0x2705)) { $done++ }                       # ✅
+    elseif ($n.StartsWith([string][char]0x23F3)) { $busy++ }                   # ⏳
+    $m = [regex]::Match($n, 'Part of group (\u231B\s*)?(.+)$')                 # ⌛
+    if ($m.Success) { if ($m.Groups[1].Success) { [void]$busyGroups.Add($m.Groups[2].Value) } else { [void]$idleGroups.Add($m.Groups[2].Value) } }
+  }
+  $now = @{ Done = $done; Busy = $busy; BusyGroups = $busyGroups; IdleGroups = $idleGroups }
+  $prev = $script:PrevChrome
+  $script:PrevChrome = $now
+  if ($null -eq $prev) { return @() }
+
+  $finished = @()
+  if ($now.Busy -gt $prev.Busy) { Write-Log "Chrome: claude.ai tab started replying ($($now.Busy) busy)" }
+  if ($now.Done -gt $prev.Done) { $finished += "claude.ai tab ($($now.Done - $prev.Done))" }
+  foreach ($g in $now.BusyGroups) { if (-not $prev.BusyGroups.Contains($g)) { Write-Log "Chrome side panel started: $g" } }
+  foreach ($g in $prev.BusyGroups) {
+    if ($now.BusyGroups.Contains($g)) { continue }
+    if ($now.IdleGroups.Contains($g)) { $finished += "Claude in Chrome: $g" } else { Write-Log "Chrome side panel group closed (no beep): $g" }
+  }
+  return $finished
+}
+
+function Invoke-Poll {
+  $finished = @(Get-DesktopFinished) + @(Get-ChromeFinished)
   if ($finished.Count) {
     Write-Log ("Finished -> BEEP: " + ($finished -join ' | '))
     Invoke-Beep
@@ -146,7 +240,7 @@ function Invoke-Poll {
 # ---------- tray ----------
 $icon = New-Object System.Windows.Forms.NotifyIcon
 $icon.Icon = [System.Drawing.SystemIcons]::Information
-$icon.Text = 'Beep Watcher: listening to Claude'
+$icon.Text = 'Beep Watcher: Claude desktop + Chrome'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 [void]$menu.Items.Add('Play test beep', $null, { Invoke-Beep })
 [void]$menu.Items.Add('Open log', $null, { if (Test-Path $LogFile) { Start-Process notepad.exe $LogFile } })

@@ -1,41 +1,58 @@
-# Beep Watcher: design (v1, Claude desktop only)
+# Beep Watcher: design
 
 ## Why
 Replies from AI apps often finish in about 20 seconds, but I come back 2 to 3 minutes later. A sound
-the moment a reply finishes gets that time back.
+the moment a reply finishes gets that time back. It has to work while I'm looking at something else:
+another chat, another tab, or another app.
 
-## What v1 does
-Plays the first 5 seconds of `Beep.mp3` whenever a Claude desktop chat or Claude Code session finishes,
-including one running in the background while another chat is open.
+## What it does
+Plays two beeps of `Wifi Beep Beep Ringtone.mp3` (the first 1.6 s) when Claude finishes in:
 
-## How it detects "finished"
-The Claude desktop sidebar labels a working item `<title> Running`. When it finishes, the label
-becomes `<title> Unread response`, or just `<title>` if the chat is open. The watcher reads the
-sidebar through Windows UI Automation about once a second. It beeps when an item that was
-Running is still listed but no longer Running.
+| Where | Signal | Visible to Windows when you're elsewhere? |
+|---|---|---|
+| Claude desktop: chats and Code sessions | sidebar row `<title> Running` loses `Running` | yes, while that sidebar (Chat or Code) is showing |
+| claude.ai in Chrome | extension sets tab title `⏳ …` then `✅ …` | yes, from the tab strip, for any tab |
+| Claude in Chrome side panel | its tab group is named `⌛<name>` while working | yes, from the tab strip, for any tab |
 
-- Sidebar row titles come from the `More options for <title>` buttons. Every row has one, in both the
-  Chat and Code tabs.
-- **Chat renamed as it finishes:** a Running title disappears and a new, not-running title appears in the
-  same tick, while most other titles are unchanged. This counts as finished.
-- **Sidebar hidden or switched** (Chat tab to Code tab, or collapsed): Running titles vanish and the
-  list changes, so it stays silent. This is a known gap.
+Everything is read through Windows UI Automation by one PowerShell script, polled about once a second.
 
-## Requirements
-- Claude desktop only exposes its contents when Windows says a screen reader is running. The
-  watcher sets that flag temporarily, without saving it, and clears it when it exits, but only if it
-  was the one that set it.
+## Claude desktop
+- Row titles come from the `More options for <title>` buttons. A row is Running if its link reads
+  `<title> Running…`.
+- Beep when a Running title is still listed but no longer Running.
+- **Chat renamed as it finishes:** a Running title disappears, a new idle title appears, and most others
+  are unchanged. This counts as finished.
+- The app only exposes its contents when Windows says a screen reader is running. The watcher sets that
+  flag without saving it, and clears it on exit if it set it.
+
+### Known gap: a chat finishing while the Code tab is showing (and the reverse)
+The app removes the Chat sidebar from its window while Code is showing. Measured: none of the 4 render
+surfaces expose it. The app's own "Claude finished the response" Windows notification only fires when
+the app is not the foreground window. So nothing on this PC reports that finish. The watcher logs
+`Out of view (no beep)`.
+
+## Chrome
+- **Tab strip reading:** for each Chrome window, a C# helper walks Chrome's own UI, skipping web page
+  `Document` subtrees, finds the tab strip once and caches it. A read takes about 50 ms after the first.
+- **claude.ai** (`chrome-extension/`, MV3, runs only on `https://claude.ai/*`, main world, no permissions):
+  - busy when a `…/completion` or `…/retry_completion` fetch starts. The fetch is observed, never
+    altered.
+  - done when Resource Timing reports that request finished, which still fires in background tabs. If no
+    request was seen, done is when the `Stop response` button disappears.
+  - the title becomes `⏳ …` while busy and `✅ …` when done. `✅` stays until the tab is visible,
+    then clears after 4 s. The prefix is re-applied if the page renames the tab.
+  - the watcher beeps when the number of `✅` tabs goes up, so renames can't double-beep.
+- **Side panel:** the watcher beeps when a `⌛<name>` group becomes `<name>`. If the group disappears
+  instead, it stays silent.
 
 ## Approaches considered
-1. **Stop-button watching:** only sees the open chat, so it misses background chats. Rejected.
-2. **Sidebar "Running" label:** covers open and background chats, and Code sessions. **Chosen.**
-3. **Claude Code hooks:** only cover the Code tab. Rejected.
+1. Stop-button watching: only sees what's on screen. Rejected.
+2. Desktop sidebar `Running` label. **Chosen for the desktop.**
+3. claude.ai tab: extension plays the sound itself, using an offscreen document. Rejected: it would
+   need a second copy of the sound and a second volume setting. Marking the title keeps one sound source.
+4. Desktop chat while in Code: CPU heuristics fail because one renderer serves both views. Reading
+   Windows notifications fails because the app posts none while it's in front.
 
-## Not in v1
-ChatGPT, whose desktop app exposes nothing to Windows, and Chrome.
-
-## Files
-- `BeepWatcher.ps1`: the watcher, with a tray icon offering Test beep, Open log and Quit.
-- `Start Beep Watcher.cmd`: starts it hidden.
-- A Startup-folder shortcut, so it runs at login.
-- `watcher.log`: logs state changes, to diagnose a missed or extra beep.
+## Not covered
+ChatGPT desktop: its app, built on OpenAI's "Owl" Chromium, exposes nothing to UI Automation, even with
+`--force-renderer-accessibility`.
