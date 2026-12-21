@@ -1,7 +1,7 @@
-# AI Response Beep Tool
+﻿# AI Response Beep Tool
 
-Plays a short sound the moment Claude finishes a reply, so you can switch away
-while it works and still know when to come back.
+Plays a short "beep-beep" the moment Claude finishes a reply, so you can switch
+away while it works and still know when to come back.
 
 **Works with:**
 - **Claude desktop app:** chats and Claude Code sessions, including ones in the
@@ -16,9 +16,17 @@ covered yet either.
 
 ## Setup (Windows)
 
-1. Put a sound file named `Wifi Beep Beep Ringtone.mp3` in this folder. To use
-   any other file, edit `$Mp3` near the top of `BeepWatcher.ps1`. If the file is
-   missing, the watcher plays the Windows exclamation sound instead.
+1. Put a sound file named `Wifi Beep Beep Ringtone.mp3` in this folder, then make
+   the short "beep-beep" from it. This needs Python with `pip install av numpy`:
+
+   ```
+   python tools/make_beep.py
+   ```
+
+   This writes `beep.wav`: the first beep of the MP3 played twice, with an 80 ms
+   gap. Use `--gap` and `--count` to change that. Without `beep.wav` the watcher
+   plays the start of the MP3. Without either file it plays the Windows
+   exclamation sound.
 2. Double-click `Start Beep Watcher.cmd`. A tray icon appears; right-click it for
    **Play test beep**, **Open log** and **Quit**.
 3. To start it at login, put a shortcut to `Start Beep Watcher.cmd` in your Startup
@@ -29,16 +37,17 @@ covered yet either.
    3. Click **Load unpacked**, choose the `chrome-extension` folder, then reload
       any open claude.ai tabs.
 
-`BeepSeconds` at the top of the script sets how much of the sound plays. The
-default is 1.6 seconds, which is two beeps of the Wi-Fi tone.
+The watcher beeps once per finished reply. If it sees another finish within 3
+seconds of a beep (`QuietSeconds`), it doesn't beep again. That way a claude.ai
+reply, which also shows up in the desktop app, beeps once.
 
 ## How it works
 
 The watcher reads what Windows can see about once a second:
 
 - **Desktop sidebar:** a chat or session labelled **Running** that stops being Running.
-- **Chrome tab titles:** the extension marks a claude.ai tab `⏳` while Claude
-  writes and `✅` when it's done. Claude in Chrome marks its tab group `⌛` while it
+- **Chrome tab titles:** the extension marks a claude.ai tab ⏳ while Claude
+  writes and ✅ when it's done. Claude in Chrome marks its tab group ⌛ while it
   works.
 
 Claude's desktop app only exposes its window contents when Windows reports a

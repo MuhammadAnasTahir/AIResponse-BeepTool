@@ -1,9 +1,10 @@
-﻿# Beep Watcher: plays two beeps of the Wi-Fi tone whenever a Claude desktop chat or
+﻿# Beep Watcher: plays a short "beep-beep" (beep.wav) whenever a Claude desktop chat or
 # Claude Code session finishes. See docs\design.md for how detection works.
 param(
   [switch]$TestBeep,          # play the beep once and exit
   [int]$PollMs = 1000,
-  [double]$BeepSeconds = 1.6   # the Wi-Fi tone beeps once per second (0s, 1s, 2s, 3s): 1.6s = 2 beeps
+  [double]$BeepSeconds = 1.6,  # MP3 fallback only: the Wi-Fi tone beeps once per second, 1.6s = 2 beeps
+  [double]$QuietSeconds = 3     # finishes seen within this many seconds of a beep don't beep again
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,13 +83,25 @@ public static class TabStrip {
 }
 "@
 # ---------- sound ----------
+# beep.wav (made by tools\make_beep.py) is a fixed "beep-beep", played whole on its own thread, so it
+# always sounds the same. Without it, the watcher falls back to the start of the MP3, cut by a timer.
+$script:Wav = Join-Path $Here 'beep.wav'
+$script:SoundPlayer = $null
+if (Test-Path $script:Wav) { $script:SoundPlayer = New-Object System.Media.SoundPlayer $script:Wav; $script:SoundPlayer.Load() }
 $script:Player = New-Object System.Windows.Media.MediaPlayer
 $script:Player.Volume = 1.0
 $script:StopTimer = New-Object System.Windows.Forms.Timer
 $script:StopTimer.Interval = [int]($BeepSeconds * 1000)
 $script:StopTimer.Add_Tick({ $script:StopTimer.Stop(); $script:Player.Stop() })
+$script:LastBeep = [DateTime]::MinValue
 
-function Invoke-Beep {
+function Invoke-Beep([switch]$Force) {
+  # One reply can be seen twice (e.g. a claude.ai chat also shows "Running" in the desktop app).
+  # Beeps closer together than this are merged into one.
+  $now = [DateTime]::UtcNow
+  if (-not $Force -and ($now - $script:LastBeep).TotalSeconds -lt $QuietSeconds) { Write-Log "(merged with previous beep)"; return }
+  $script:LastBeep = $now
+  if ($script:SoundPlayer) { $script:SoundPlayer.Play(); return }
   if (-not (Test-Path $Mp3)) { [System.Media.SystemSounds]::Exclamation.Play(); Write-Log "Sound file missing, played system sound"; return }
   $script:StopTimer.Stop()
   $script:Player.Open([uri]$Mp3)
@@ -98,13 +111,13 @@ function Invoke-Beep {
 }
 
 if ($TestBeep) {
-  Invoke-Beep
+  if ($script:SoundPlayer) { $script:SoundPlayer.PlaySync(); return }
+  Invoke-Beep -Force
   $end = (Get-Date).AddSeconds($BeepSeconds + 0.5)
   while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
   $script:Player.Close()
   return
 }
-
 # ---------- single instance ----------
 $created = $false
 $script:Mutex = New-Object System.Threading.Mutex($true, 'Local\BeepWatcher.Claude', [ref]$created)
@@ -242,7 +255,7 @@ $icon = New-Object System.Windows.Forms.NotifyIcon
 $icon.Icon = [System.Drawing.SystemIcons]::Information
 $icon.Text = 'Beep Watcher: Claude desktop + Chrome'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-[void]$menu.Items.Add('Play test beep', $null, { Invoke-Beep })
+[void]$menu.Items.Add('Play test beep', $null, { Invoke-Beep -Force })
 [void]$menu.Items.Add('Open log', $null, { if (Test-Path $LogFile) { Start-Process notepad.exe $LogFile } })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Quit', $null, { [System.Windows.Forms.Application]::Exit() })
