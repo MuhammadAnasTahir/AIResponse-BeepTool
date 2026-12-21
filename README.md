@@ -37,6 +37,11 @@ covered yet either.
    3. Click **Load unpacked**, choose the `chrome-extension` folder, then reload
       any open claude.ai tabs.
 
+**When Claude is waiting for you** (a question, or a Claude Code approval), the
+sidebar label changes from **Running** to **Awaiting input** and the watcher beeps.
+It then beeps again every 2 minutes while Claude is still waiting, up to 5 times.
+`-ReminderMinutes` and `-MaxReminders` change that.
+
 The watcher beeps once per finished reply. If it sees another finish within 3
 seconds of a beep (`QuietSeconds`), it doesn't beep again. That way a claude.ai
 reply, which also shows up in the desktop app, beeps once.

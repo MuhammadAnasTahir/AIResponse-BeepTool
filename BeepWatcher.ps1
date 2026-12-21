@@ -4,7 +4,9 @@ param(
   [switch]$TestBeep,          # play the beep once and exit
   [int]$PollMs = 1000,
   [double]$BeepSeconds = 1.6,  # MP3 fallback only: the Wi-Fi tone beeps once per second, 1.6s = 2 beeps
-  [double]$QuietSeconds = 3     # finishes seen within this many seconds of a beep don't beep again
+  [double]$QuietSeconds = 3,    # finishes seen within this many seconds of a beep don't beep again
+  [double]$ReminderMinutes = 2, # while Claude waits for your answer/approval, beep again this often...
+  [int]$MaxReminders = 5        # ...this many times at most
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,7 +148,11 @@ function Get-ClaudeWindows {
   return $out
 }
 
-# Returns @{ Titles = HashSet; Running = HashSet } for all Claude windows.
+# Labels a sidebar row shows when Claude is stuck until you act (a question, an approval).
+$WaitingLabel = '^(Awaiting input|Awaiting approval|Needs (your )?(input|approval|permission|attention)|Waiting for (you|input|approval))\b'
+
+$script:SeenLabels = New-Object 'System.Collections.Generic.HashSet[string]'
+# Returns @{ Titles; Running; Waiting } (HashSets of row titles) for all Claude windows.
 function Read-Sidebar {
   $titles  = New-Object 'System.Collections.Generic.HashSet[string]'
   $running = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -162,11 +168,18 @@ function Read-Sidebar {
       }
     } catch { }   # window closed mid-read
   }
+  $waiting = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($t in $titles) {
-    $prefix = "$t Running"
-    foreach ($l in $links) { if ($l -eq $prefix -or $l.StartsWith("$prefix ")) { [void]$running.Add($t); break } }
+    foreach ($l in $links) {
+      if (-not $l.StartsWith("$t ")) { continue }
+      $status = $l.Substring($t.Length + 1)
+      if ($status -eq 'Running' -or $status.StartsWith('Running ')) { [void]$running.Add($t); break }
+      if ($status -match $WaitingLabel) { [void]$waiting.Add($t); break }
+      $label = ($status -split ' ', 3)[0..1] -join ' '
+      if ($label -and $script:SeenLabels.Add($label)) { Write-Log "Sidebar label seen: '$status'" }
+    }
   }
-  return @{ Titles = $titles; Running = $running }
+  return @{ Titles = $titles; Running = $running; Waiting = $waiting }
 }
 
 # ---------- Claude desktop: sidebar "Running" labels ----------
@@ -183,7 +196,8 @@ function Get-DesktopFinished {
   $lost = @()
   foreach ($t in $prev.Running) {
     if ($now.Running.Contains($t)) { continue }
-    if ($now.Titles.Contains($t)) { $finished += $t } else { $lost += $t }
+    if ($now.Waiting.Contains($t)) { $finished += "$t (waiting for you)" }
+    elseif ($now.Titles.Contains($t)) { $finished += $t } else { $lost += $t }
   }
 
   if ($lost.Count) {
@@ -242,11 +256,33 @@ function Get-ChromeFinished {
   return $finished
 }
 
+# While a session waits for you (question / approval), beep again every $ReminderMinutes, up to $MaxReminders.
+$script:Waits = @{}   # title -> @{ Since; Last; Count }
+function Get-Reminders {
+  if ($null -eq $script:Prev) { return @() }
+  $now = [DateTime]::UtcNow
+  $due = @()
+  foreach ($t in @($script:Waits.Keys)) { if (-not $script:Prev.Waiting.Contains($t)) { $script:Waits.Remove($t) } }
+  foreach ($t in $script:Prev.Waiting) {
+    if (-not $script:Waits.ContainsKey($t)) { $script:Waits[$t] = @{ Since = $now; Last = $now; Count = 0 }; continue }
+    $w = $script:Waits[$t]
+    if ($w.Count -lt $MaxReminders -and ($now - $w.Last).TotalMinutes -ge $ReminderMinutes) {
+      $w.Count++; $w.Last = $now
+      $due += "$t still waiting for you ($([Math]::Floor(($now - $w.Since).TotalMinutes)) min $(($now - $w.Since).Seconds) s, reminder $($w.Count)/$MaxReminders)"
+    }
+  }
+  return $due
+}
+
 function Invoke-Poll {
   $finished = @(Get-DesktopFinished) + @(Get-ChromeFinished)
+  $reminders = @(Get-Reminders)
   if ($finished.Count) {
     Write-Log ("Finished -> BEEP: " + ($finished -join ' | '))
     Invoke-Beep
+  } elseif ($reminders.Count) {
+    Write-Log ("Reminder -> BEEP: " + ($reminders -join ' | '))
+    $keep = $script:LastBeep; Invoke-Beep -Force; $script:LastBeep = $keep   # a reminder never hides a real finish
   }
 }
 

@@ -20,6 +20,12 @@ Everything is read through Windows UI Automation by one PowerShell script, polle
 - Row titles come from the `More options for <title>` buttons. A row is Running if its link reads
   `<title> Running…`.
 - Beep when a Running title is still listed but no longer Running.
+- **Waiting for you:** when Claude asks a question or needs an approval, the row changes from
+  `Running` to `Awaiting input`. That is a Running → not-Running change, so it beeps (verified live
+  2026-12-21). While a row stays waiting (`Awaiting input|approval`, `Needs …`, `Waiting for …`), the
+  watcher beeps again every `ReminderMinutes` (2), up to `MaxReminders` (5). A reminder never resets
+  the 3 s merge window, so a real finish right after a reminder still beeps. New sidebar labels are
+  logged once (`Sidebar label seen`), to learn any other wording, such as for approval prompts.
 - **Chat renamed as it finishes:** a Running title disappears, a new idle title appears, and most others
   are unchanged. This counts as finished.
 - The app only exposes its contents when Windows says a screen reader is running. The watcher sets that
