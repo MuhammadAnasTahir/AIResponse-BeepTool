@@ -6,7 +6,8 @@ param(
   [double]$BeepSeconds = 1.6,  # MP3 fallback only: the Wi-Fi tone beeps once per second, 1.6s = 2 beeps
   [double]$QuietSeconds = 3,    # finishes seen within this many seconds of a beep don't beep again
   [double]$ReminderMinutes = 2, # while Claude waits for your answer/approval, beep again this often...
-  [int]$MaxReminders = 5        # ...this many times at most
+  [int]$MaxReminders = 5,       # ...this many times at most
+  [int]$ChatFreshSeconds = 120  # a chat's "reply finished" time older than this is an old refresh, not news
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,6 +90,81 @@ public static class TabStrip {
   }
 }
 "@
+Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+// Reads the Claude app's cached chat list (claude.ai IndexedDB blob: Blink envelope + raw Snappy + V8 values)
+// and returns chat name -> last_settled_at (UTC), the moment that chat's latest reply finished.
+public static class ChatList {
+  static int Varint(byte[] b, ref int i) { int r = 0, s = 0; while (true) { byte x = b[i++]; r |= (x & 0x7f) << s; s += 7; if ((x & 0x80) == 0) return r; } }
+  static byte[] Snappy(byte[] b, int i) {
+    int n = Varint(b, ref i); var o = new byte[n]; int op = 0;
+    while (i < b.Length && op < n) {
+      int t = b[i++], k = t & 3;
+      if (k == 0) {
+        int ln = t >> 2;
+        if (ln >= 60) { int nb = ln - 59; ln = 0; for (int q = 0; q < nb; q++) ln |= b[i + q] << (8 * q); i += nb; }
+        ln += 1; Buffer.BlockCopy(b, i, o, op, ln); i += ln; op += ln;
+      } else {
+        int ln, off;
+        if (k == 1) { ln = ((t >> 2) & 7) + 4; off = ((t >> 5) << 8) | b[i++]; }
+        else if (k == 2) { ln = (t >> 2) + 1; off = b[i] | (b[i + 1] << 8); i += 2; }
+        else { ln = (t >> 2) + 1; off = b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24); i += 4; }
+        for (int q = 0; q < ln; q++) { o[op] = o[op - off]; op++; }
+      }
+    }
+    return o;
+  }
+  static byte[] Decode(byte[] raw) {
+    foreach (int start in new[] { 3, 2, 4 }) {
+      try { var d = Snappy(raw, start); if (d.Length > 0 && d[0] == 0xFF) return d; } catch { }
+    }
+    return null;
+  }
+  static List<string> Tokens(byte[] d) {
+    var toks = new List<string>(); int i = 0;
+    while (i < d.Length) {
+      byte tag = d[i];
+      if (tag == 0x22 || tag == 0x63) {        // V8 one-byte ('"') or two-byte ('c') string
+        int j = i + 1;
+        try {
+          int ln = Varint(d, ref j);
+          if (ln > 0 && ln < 400 && j + ln <= d.Length && (tag == 0x22 || ln % 2 == 0)) {
+            string s = tag == 0x22 ? Encoding.GetEncoding(28591).GetString(d, j, ln) : Encoding.Unicode.GetString(d, j, ln);
+            bool ok = true; foreach (char ch in s) if (char.IsControl(ch)) { ok = false; break; }
+            if (ok) { toks.Add(s); i = j + ln; continue; }
+          }
+        } catch { }
+      }
+      i++;
+    }
+    return toks;
+  }
+  // Returns null if the file is not a chat-list snapshot.
+  public static Dictionary<string, DateTime> Read(string path) {
+    byte[] raw;
+    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+      raw = new byte[fs.Length]; int n = 0; while (n < raw.Length) { int r = fs.Read(raw, n, raw.Length - n); if (r <= 0) break; n += r; }
+    }
+    var d = Decode(raw); if (d == null) return null;
+    var t = Tokens(d);
+    if (!t.Contains("last_settled_at")) return null;
+    var res = new Dictionary<string, DateTime>();
+    bool inChat = false; DateTime settled = DateTime.MinValue;
+    for (int n = 0; n + 1 < t.Count; n++) {
+      string x = t[n], nx = t[n + 1];
+      if (x == "current_leaf_message_uuid") { inChat = true; settled = DateTime.MinValue; }
+      else if (inChat && x == "last_settled_at" && nx.StartsWith("20")) {
+        DateTime v; if (DateTime.TryParse(nx, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out v)) settled = v;
+      }
+      else if (inChat && x == "name") { if (settled != DateTime.MinValue) res[nx] = settled; inChat = false; }
+    }
+    return res;
+  }
+}
+"@
 # ---------- sound ----------
 # beep.wav (made by tools\make_beep.py) is a fixed "beep-beep", played whole on its own thread, so it
 # always sounds the same. Without it, the watcher falls back to the start of the MP3, cut by a timer.
@@ -129,6 +205,14 @@ if ($TestBeep) {
 $created = $false
 $script:Mutex = New-Object System.Threading.Mutex($true, 'Local\BeepWatcher.Claude', [ref]$created)
 if (-not $created) { exit }
+
+# The existing Startup shortcut launches this script directly. Start the companion
+# here as well so it returns after sign-in. It has its own single-instance mutex.
+$companion = Join-Path $Here 'ChatGPT solution\desktop.py'
+$python = Get-Command pythonw.exe -ErrorAction SilentlyContinue
+if ($python -and (Test-Path -LiteralPath $companion)) {
+  Start-Process -FilePath $python.Source -ArgumentList ('"{0}"' -f $companion) -WindowStyle Hidden
+}
 
 # ---------- accessibility flag ----------
 $script:WeSetFlag = $false
@@ -201,8 +285,8 @@ function Get-DesktopFinished {
   $lost = @()
   foreach ($t in $prev.Running) {
     if ($now.Running.Contains($t)) { continue }
-    if ($now.Waiting.Contains($t)) { $finished += "$t (waiting for you)" }
-    elseif ($now.Titles.Contains($t)) { $finished += $t } else { $lost += $t }
+    if ($now.Waiting.Contains($t)) { $finished += "$t (waiting for you)"; Set-Beeped $t }
+    elseif ($now.Titles.Contains($t)) { $finished += $t; Set-Beeped $t } else { $lost += $t }
   }
 
   if ($lost.Count) {
@@ -236,11 +320,11 @@ function Read-ChromeTabs {
   return $names
 }
 function Get-ChromeFinished {
-  $done = 0; $busy = 0
+  $done = 0; $busy = 0; $doneNames = @()
   $busyGroups = New-Object 'System.Collections.Generic.HashSet[string]'
   $idleGroups = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($n in Read-ChromeTabs) {
-    if ($n.StartsWith([string][char]0x2705)) { $done++ }                       # ✅
+    if ($n.StartsWith([string][char]0x2705)) { $done++; $doneNames += ($n.Substring(2) -replace ' [-–] Claude.*$', '') }   # ✅
     elseif ($n.StartsWith([string][char]0x23F3)) { $busy++ }                   # ⏳
     $m = [regex]::Match($n, 'Part of group (\u231B\s*)?(.+)$')                 # ⌛
     if ($m.Success) { if ($m.Groups[1].Success) { [void]$busyGroups.Add($m.Groups[2].Value) } else { [void]$idleGroups.Add($m.Groups[2].Value) } }
@@ -252,7 +336,7 @@ function Get-ChromeFinished {
 
   $finished = @()
   if ($now.Busy -gt $prev.Busy) { Write-Log "Chrome: claude.ai tab started replying ($($now.Busy) busy)" }
-  if ($now.Done -gt $prev.Done) { $finished += "claude.ai tab ($($now.Done - $prev.Done))" }
+  if ($now.Done -gt $prev.Done) { $finished += "claude.ai tab ($($now.Done - $prev.Done))"; foreach ($dn in $doneNames) { Set-Beeped $dn.Trim() } }
   foreach ($g in $now.BusyGroups) { if (-not $prev.BusyGroups.Contains($g)) { Write-Log "Chrome side panel started: $g" } }
   foreach ($g in $prev.BusyGroups) {
     if ($now.BusyGroups.Contains($g)) { continue }
@@ -334,6 +418,42 @@ function Get-HookSignals {
   return $out
 }
 
+# ---------- Claude chats: the app's cached chat list ----------
+# The Claude app saves its chat list (the sidebar data) to IndexedDB as small compressed blob files, also
+# while it is in the background or showing the Code tab. Each chat has last_settled_at: the moment its
+# latest reply finished (measured 2026-12-21: written 1 s after the reply ended, with Claude behind Chrome).
+# Beep when a chat's last_settled_at moves forward to a time within the last $ChatFreshSeconds (older
+# values come from server refreshes of chats that finished long ago).
+$ChatBlobDir = "$env:APPDATA\Claude\IndexedDB\https_claude.ai_0.indexeddb.blob"
+$script:ChatSeenBlobs = New-Object 'System.Collections.Generic.HashSet[string]'
+if (Test-Path $ChatBlobDir) { foreach ($b in [IO.Directory]::GetFiles($ChatBlobDir, '*', 'AllDirectories')) { [void]$script:ChatSeenBlobs.Add($b) } }
+$script:ChatSettled = @{}   # chat name -> last_settled_at (UTC)
+$script:RecentNames = @{}   # chat name -> UTC time it last beeped from any detector (avoids a 2nd beep for one reply)
+function Set-Beeped([string]$name) { if ($name) { $script:RecentNames[$name] = [DateTime]::UtcNow } }
+function Test-RecentlyBeeped([string]$name) { $w = $script:RecentNames[$name]; return ($null -ne $w -and ([DateTime]::UtcNow - $w).TotalSeconds -lt $ChatFreshSeconds) }
+function Get-ChatFinished {
+  $out = @()
+  if (-not (Test-Path $ChatBlobDir)) { return $out }
+  foreach ($b in [IO.Directory]::GetFiles($ChatBlobDir, '*', 'AllDirectories')) {
+    if (-not $script:ChatSeenBlobs.Add($b)) { continue }
+    $list = $null
+    try { $list = [ChatList]::Read($b) } catch { continue }   # deleted already, or not a chat list
+    if ($null -eq $list) { continue }
+    $now = [DateTime]::UtcNow
+    foreach ($name in $list.Keys) {
+      $v = $list[$name]; $old = $script:ChatSettled[$name]
+      $script:ChatSettled[$name] = $v
+      # Later than what we knew by 5 s+ (a server refresh rewrites the same finish a moment later), recent,
+      # and not already announced by the sidebar or a Chrome tab.
+      if (($null -eq $old -or ($v - $old).TotalSeconds -ge 5) -and ($now - $v).TotalSeconds -lt $ChatFreshSeconds) {
+        if (Test-RecentlyBeeped $name) { Write-Log "(chat list: $name finished, already beeped)" }
+        else { $out += "Chat: $name finished"; Set-Beeped $name }
+      }
+    }
+  }
+  return $out
+}
+
 function Invoke-Poll {
   $isFg = Test-ClaudeForeground
   $live = $isFg -and $script:WasFg          # sidebar is only trustworthy once Claude has been in front a full poll
@@ -341,7 +461,7 @@ function Invoke-Poll {
 
   $desktop = @(Get-DesktopFinished)          # always runs, to keep the sidebar baseline current
   if (-not $live -and $desktop.Count) { Write-Log ("(sidebar caught up, no beep: " + ($desktop -join ' | ') + ")"); $desktop = @() }
-  $finished = $desktop + @(Get-ChromeFinished) + @(Get-HookSignals)
+  $finished = $desktop + @(Get-ChromeFinished) + @(Get-HookSignals) + @(Get-ChatFinished)
 
   $n = Get-ClaudeNotifTime
   if ($n -gt $script:LastNotif) {
@@ -405,6 +525,11 @@ try {
   [System.Windows.Forms.Application]::Run()
 } finally {
   $poll.Stop()
+  try {
+    $signal = [Threading.EventWaitHandle]::OpenExisting('Local\BeepTool.OpenAI.Stop')
+    [void]$signal.Set()
+    $signal.Dispose()
+  } catch [Threading.WaitHandleCannotBeOpenedException] { }
   $icon.Visible = $false; $icon.Dispose()
   $script:Player.Close()
   if ($script:WeSetFlag) { [ScreenReaderFlag]::Set($false) }

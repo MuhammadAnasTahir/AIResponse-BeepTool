@@ -31,7 +31,22 @@ Everything is read through Windows UI Automation by one PowerShell script, polle
 - The app only exposes its contents when Windows says a screen reader is running. The watcher sets that
   flag without saving it, and clears it on exit if it set it.
 
-### Known gap: a chat finishing while the Code tab is showing (and the reverse)
+### Chats in the background or behind the Code tab: the app's cached chat list (added 2026-12-21)
+The app saves its chat list (the sidebar data) to
+`%APPDATA%\Claude\IndexedDB\https_claude.ai_0.indexeddb.blob\…` as short-lived compressed files:
+a Blink envelope, then raw Snappy, then V8-serialized values. Each chat entry has `last_settled_at`, the
+moment its latest reply finished. The page JavaScript keeps writing these files while the window is in
+the background or showing the Code tab. `ChatList` (C# in the watcher) decodes each new file in about
+50 ms and beeps when a chat's `last_settled_at` moves forward by 5 s or more to a time within the last
+`ChatFreshSeconds` (120). The 5 s rule absorbs server refreshes that rewrite the same finish a moment
+later; the 120 s rule ignores refreshes of chats that finished long ago. A chat that already beeped
+from the sidebar or a ✅ Chrome tab in the last 2 minutes doesn't beep again.
+Verified 2026-12-21: a chat behind Chrome beeped about 1 s after finishing. A chat finishing while the
+Code tab showed was seen 9 s after finishing; it was merged, because the same chat open on claude.ai in
+Chrome had beeped first. An earlier run saw up to about 40 s delay for the Code tab, which matches the
+app's periodic list refresh.
+
+### Previously known gap: a chat finishing while the Code tab is showing (and the reverse)
 The app removes the Chat sidebar from its window while Code is showing. Measured: none of the 4 render
 surfaces expose it. The app's own "Claude finished the response" Windows notification only fires when
 the app is not the foreground window. So nothing on this PC reports that finish. The watcher logs
