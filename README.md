@@ -46,6 +46,12 @@ The watcher beeps once per finished reply. If it sees another finish within 3
 seconds of a beep (`QuietSeconds`), it doesn't beep again. That way a claude.ai
 reply, which also shows up in the desktop app, beeps once.
 
+5. **Claude Code hooks (needed for beeps while Claude is in the background):** add the
+   `hooks` block from [docs/claude-code-hooks.json](docs/claude-code-hooks.json) to
+   `~/.claude/settings.json`. Each hook runs `hooks/beep-signal.sh`, which writes one line to
+   `signals.log` when a session finishes, asks you something or needs approval. The watcher beeps
+   on each new line.
+
 ## How it works
 
 The watcher reads what Windows can see about once a second:

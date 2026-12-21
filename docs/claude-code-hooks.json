@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "StopFailure": [
+      { "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "AskUserQuestion", "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "AskUserQuestion", "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt", "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "bash '/d/Beep Tool/hooks/beep-signal.sh'", "shell": "bash", "async": true, "timeout": 15 } ] }
+    ]
+  }
+}

@@ -4,3 +4,4 @@
 # Runtime log
 watcher.log
 .playwright-cli/
+signals.log

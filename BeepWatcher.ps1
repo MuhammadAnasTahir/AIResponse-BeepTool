@@ -26,6 +26,11 @@ public static class ScreenReaderFlag {
   // SPIF_SENDCHANGE only: the change is not saved and is gone after a restart.
   public static void Set(bool on) { SystemParametersInfo(0x47, on ? 1u : 0u, IntPtr.Zero, 2); }
 }
+public static class Foreground {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static int ProcessId() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return (int)pid; }
+}
 "@
 
 function Write-Log([string]$msg) {
@@ -274,9 +279,96 @@ function Get-Reminders {
   return $due
 }
 
+# ---------- Claude desktop in the background: its Windows notifications ----------
+# While Claude isn't the foreground window, Chromium stops updating what UI Automation sees, so the
+# sidebar is frozen (measured 2026-12-21: a question asked while Chrome was in front only showed up
+# when Claude came back). Claude does post a Windows notification in exactly that case ("Claude
+# finished the response", "Claude is waiting for you", "needs your input"), and Windows stamps the
+# time in this registry value. Claude's notifications are set to silent (no banner, no sound).
+$NotifKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\com.squirrel.AnthropicClaude.claude'
+function Get-ClaudeNotifTime { try { [int64](Get-ItemProperty $NotifKey -Name LastNotificationAddedTime -ErrorAction Stop).LastNotificationAddedTime } catch { [int64]0 } }
+$script:LastNotif = Get-ClaudeNotifTime
+$script:WasFg = $false
+$script:Unattended = $null     # @{ Since; Last; Count } after a background beep, until Claude comes to the front
+
+function Test-ClaudeForeground {
+  $fp = [Foreground]::ProcessId()
+  return [bool](Get-Process claude -ErrorAction SilentlyContinue | Where-Object Id -eq $fp)
+}
+
+# ---------- Claude Code hooks: signals.log ----------
+# hooks\beep-signal.sh runs inside Claude Code on Stop, StopFailure, PreToolUse/PostToolUse(AskUserQuestion),
+# PermissionRequest, Notification(permission_prompt) and UserPromptSubmit, and appends one line:
+#   <unix time> <event> <session_id> <tool or notification type> <cwd>
+# Hooks fire whether Claude is in front, behind other apps, or showing the Chat tab.
+$SignalsFile = Join-Path $Here 'signals.log'
+$script:SignalsPos = if (Test-Path $SignalsFile) { (Get-Item $SignalsFile).Length } else { 0 }
+$script:HookWaits = @{}   # session_id -> @{ Since; Last; Count; Name }
+function Get-HookSignals {
+  $out = @()
+  if (-not (Test-Path $SignalsFile)) { return $out }
+  $len = (Get-Item $SignalsFile).Length
+  if ($len -lt $script:SignalsPos) { $script:SignalsPos = 0 }          # file was cleared
+  if ($len -eq $script:SignalsPos) { return $out }
+  try {
+    $fs = [IO.File]::Open($SignalsFile, 'Open', 'Read', 'ReadWrite')
+    $fs.Position = $script:SignalsPos
+    $text = (New-Object IO.StreamReader($fs)).ReadToEnd()
+    $script:SignalsPos = $fs.Position; $fs.Close()
+  } catch { return $out }
+  foreach ($line in ($text -split "`n")) {
+    $p = $line.Trim() -split ' ', 5
+    if ($p.Count -lt 5) { continue }
+    $event = $p[1]; $sid = $p[2]; $detail = $p[3]
+    $name = Split-Path ($p[4] -replace '\\\\', '\') -Leaf
+    $now = [DateTime]::UtcNow
+    switch ($event) {
+      { $_ -in 'Stop', 'StopFailure' } { $script:HookWaits.Remove($sid); $out += "Code: $name finished" }
+      { $_ -in 'PermissionRequest', 'Notification' -or ($_ -eq 'PreToolUse' -and $detail -eq 'AskUserQuestion') } {
+        $script:HookWaits[$sid] = @{ Since = $now; Last = $now; Count = 0; Name = $name }
+        $out += "Code: $name waiting for you ($detail)"
+      }
+      { $_ -in 'UserPromptSubmit', 'PostToolUse' } { $script:HookWaits.Remove($sid) }
+    }
+  }
+  return $out
+}
+
 function Invoke-Poll {
-  $finished = @(Get-DesktopFinished) + @(Get-ChromeFinished)
+  $isFg = Test-ClaudeForeground
+  $live = $isFg -and $script:WasFg          # sidebar is only trustworthy once Claude has been in front a full poll
+  $script:WasFg = $isFg
+
+  $desktop = @(Get-DesktopFinished)          # always runs, to keep the sidebar baseline current
+  if (-not $live -and $desktop.Count) { Write-Log ("(sidebar caught up, no beep: " + ($desktop -join ' | ') + ")"); $desktop = @() }
+  $finished = $desktop + @(Get-ChromeFinished) + @(Get-HookSignals)
+
+  $n = Get-ClaudeNotifTime
+  if ($n -gt $script:LastNotif) {
+    $script:LastNotif = $n
+    if (-not $isFg) {
+      $finished += "Claude notification while in background"
+      $now = [DateTime]::UtcNow
+      $script:Unattended = @{ Since = $now; Last = $now; Count = 0 }
+    }
+  }
+  if ($isFg) { $script:Unattended = $null }
+
   $reminders = @(Get-Reminders)
+  foreach ($sid in @($script:HookWaits.Keys)) {
+    $w = $script:HookWaits[$sid]; $now = [DateTime]::UtcNow
+    if ($w.Count -lt $MaxReminders -and ($now - $w.Last).TotalMinutes -ge $ReminderMinutes) {
+      $w.Count++; $w.Last = $now
+      $reminders += "Code: $($w.Name) still waiting for you (reminder $($w.Count)/$MaxReminders)"
+    }
+  }
+  if ($script:Unattended) {
+    $u = $script:Unattended; $now = [DateTime]::UtcNow
+    if ($u.Count -lt $MaxReminders -and ($now - $u.Last).TotalMinutes -ge $ReminderMinutes) {
+      $u.Count++; $u.Last = $now
+      $reminders += "Claude still waiting since $([Math]::Floor(($now - $u.Since).TotalMinutes)) min (reminder $($u.Count)/$MaxReminders)"
+    }
+  }
   if ($finished.Count) {
     Write-Log ("Finished -> BEEP: " + ($finished -join ' | '))
     Invoke-Beep

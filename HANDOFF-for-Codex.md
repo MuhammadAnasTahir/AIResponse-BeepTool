@@ -206,6 +206,51 @@ Get-ChromeFinished rules:
 
 ---
 
+## 7b. The big lesson: an app in the background shows a frozen screen
+
+**Bug found 2026-12-21:** the user reported "it only beeps when I return to the Claude app". Measured:
+a Claude Code question was asked at about 18:42:52 while Chrome was in front. The watcher saw the
+sidebar change only at **18:43:17**, the exact second Claude came back to the foreground (logged with
+a foreground-window recorder). While a Chromium/Electron window isn't in front, what UI Automation
+reads from it is **stale**: the page keeps running, but its accessibility tree isn't refreshed until
+the window is visible and active again. Minimizing or covering it with Notepad and reading once looks
+fine, because nothing changed in between. **Always test a detector with the app in the background
+while its state changes.**
+
+What we did about it (Claude):
+1. **Sidebar results only count while Claude is the foreground window** for two polls in a row.
+   When it comes back to the front, the watcher silently re-baselines (logs
+   `(sidebar caught up, no beep: …)`) instead of beeping late.
+2. **Claude Code hooks (the reliable fix).** Hooks in `~/.claude/settings.json` (Stop, StopFailure,
+   PreToolUse/PostToolUse `AskUserQuestion`, PermissionRequest, Notification `permission_prompt`,
+   UserPromptSubmit) run `hooks/beep-signal.sh` (async, Git Bash). It appends
+   `<unix> <event> <session_id> <detail> <cwd>` to `signals.log`; the watcher tails it every second.
+   This fires in the background **and** when the user is on the app's Chat tab. Reminders run per
+   session until `UserPromptSubmit`/`PostToolUse`/`Stop`. Verified by simulation: the beep came about
+   1 s after the line was written. The hook script itself takes about 1 s per call on this machine
+   (Git Bash startup), which is why the hooks are `async`.
+3. **Claude's own Windows notifications as a background signal** (Windows stamps
+   `HKCU\…\Notifications\Settings\com.squirrel.AnthropicClaude.claude\LastNotificationAddedTime`).
+   Set to silent (no banner, no sound, notification center only). **Not working yet:** after
+   re-enabling, Claude posted nothing for a Code-tab question in the background, and Windows'
+   database still showed `s:toast = 0` for the handler. Registry edits to `Enabled` don't reach the
+   notification service; only the Settings UI does. It's kept as a secondary path for chats.
+4. **Still open:** a *chat* (not Code) finishing while the app shows the Code tab, or while Claude is
+   in the background with no notification. Idea not yet tried: the app's claude.ai IndexedDB
+   (`%APPDATA%\Claude\IndexedDB\https_claude.ai_0.indexeddb.leveldb`) is written by page JavaScript,
+   which keeps running in the background.
+
+**For ChatGPT/Codex this means:**
+- A UI-reading detector will have the same problem in the background. Prefer signals that come from
+  the agent itself: Codex's own turn-complete notify hook, if it exists. Otherwise use OS-level signals
+  that don't depend on rendering: Windows notification records, CPU, or files the app writes.
+- The `signals.log` contract is generic. Any hook or notifier that appends
+  `<unix> Stop <session> - <cwd>` makes the watcher beep, and
+  `<unix> PreToolUse <session> AskUserQuestion <cwd>` marks the session "waiting", with reminders. A
+  Codex notify program can write the same line format, and the watcher needs no changes.
+
+---
+
 ## 8. Suggested plan for ChatGPT (ranked)
 
 **A. chatgpt.com in Chrome: start here; probably the quickest win.**
