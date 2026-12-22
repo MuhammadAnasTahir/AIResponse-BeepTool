@@ -11,8 +11,10 @@ away while it works and still know when to come back.
 - **Claude in Chrome side panel:** even after you switch tabs.
 
 **Not yet:** a desktop-app chat that finishes while you're in the app's Code tab,
-or the reverse. See [docs/design.md](docs/design.md) for why. ChatGPT is not
-covered yet either.
+without a Claude hook or notification. See [docs/design.md](docs/design.md) for details.
+
+For ChatGPT in Chrome, Codex desktop, and native ChatGPT completion notifications,
+see the [OpenAI setup and coverage guide](ChatGPT%20solution/README.md).
 
 ## Setup (Windows)
 

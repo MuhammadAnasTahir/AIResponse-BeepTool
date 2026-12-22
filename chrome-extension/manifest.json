@@ -1,14 +1,22 @@
 {
   "manifest_version": 3,
-  "name": "Claude Reply Tab Marker",
-  "version": "1.0.0",
-  "description": "Marks a claude.ai tab title with ⏳ while Claude is replying and ✅ when it's done, so Beep Watcher can beep even for background tabs.",
+  "name": "Claude and ChatGPT Reply Beep",
+  "version": "1.2.0",
+  "minimum_chrome_version": "116",
+  "description": "Marks Claude replies for Beep Watcher and plays the four-second clip when ChatGPT finishes.",
+  "permissions": ["offscreen"],
+  "background": {"service_worker": "worker.js"},
   "content_scripts": [
     {
       "matches": ["https://claude.ai/*"],
       "js": ["marker.js"],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*", "https://chatgpt.openai.com/*"],
+      "js": ["reply.js"],
+      "run_at": "document_idle"
     }
   ]
 }

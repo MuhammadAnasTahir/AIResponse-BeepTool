@@ -5,3 +5,6 @@
 watcher.log
 .playwright-cli/
 signals.log
+ChatGPT solution/desktop.log*
+ChatGPT solution/outlook-test.log
+__pycache__/
